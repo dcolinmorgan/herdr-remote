@@ -1258,13 +1258,36 @@ def activity_title(title, agent):
     return title
 
 
+def pane_harness(pane):
+    """The harness name `pane list` reports, from whichever field this herdr fills.
+
+    `agent` is herdr's `effective_agent_label()`: the hook's label, else the process it
+    detected, and the key is omitted when that is None. A session-only integration still
+    stores its label on `agent_session.agent` (the persisted session, or the hook's
+    session). That is the payload herdr 0.9.3+ returns for a pane screen detection did
+    not name -- no top-level `agent`, often `agent_status: "unknown"`, the harness only
+    inside the session. The top-level key wins when both are set, so a stale session
+    cannot rename a harness herdr actually detected.
+    """
+    agent = pane.get("agent")
+    if agent:
+        return agent
+    session = pane.get("agent_session")
+    if isinstance(session, dict) and session.get("agent"):
+        return session["agent"]
+    return ""
+
+
 def pane_session_ref(pane):
     """The agent-session ref herdr reports for a pane, or None when it can't be trusted.
 
     herdr keeps reporting the LAST session a pane announced, so relaunching a pane under a
     different harness leaves the previous one's ref behind (a pane running pi still advertising a
-    claude uuid). The ref carries its own `agent` name, so compare it against the pane's before
-    believing it; a server that omits the field stays permissive.
+    claude uuid). The ref carries its own `agent` name, so compare it against the harness herdr
+    detected on the pane before believing it. Two omissions stay permissive: a session that
+    names no harness (older herdr left that field off), and a pane whose top-level `agent` key
+    is absent -- there the session's name is the only one, and it is the name `pane_harness`
+    already trusted enough to call the pane an agent.
     """
     session = pane.get("agent_session")
     if not isinstance(session, dict):
@@ -1272,7 +1295,8 @@ def pane_session_ref(pane):
     if session.get("kind") not in {"id", "path"} or not session.get("value"):
         return None
     reported = session.get("agent")
-    if reported and reported != pane.get("agent"):
+    detected = pane.get("agent")
+    if reported and detected and reported != detected:
         return None
     return session
 
@@ -1353,10 +1377,8 @@ def list_panes_from_host(remote=None):
         # it; there is no pane this relay can usefully name without its id anyway.
         if not accept_id("pane_id", p.get("pane_id")):
             continue
-        if not p.get("agent") and not (
-            isinstance(p.get("agent_session"), dict)
-            and p["agent_session"].get("agent")
-        ):
+        harness = pane_harness(p)
+        if not harness:
             # Recorded even with SHELL_PANES off: the upload gate refuses these panes then, but a
             # live set missing them would read a pane that is plainly there as closed.
             refs[p["pane_id"]] = None
@@ -1377,8 +1399,7 @@ def list_panes_from_host(remote=None):
         scroll = p.get("scroll") or {}
         agents.append({
             "pane_id": p["pane_id"],
-            "agent": p.get("agent")
-                or (p.get("agent_session") or {}).get("agent", ""),
+            "agent": harness,
             # The agent's name first, the pane's label second. herdr keeps the two apart and
             # `pane list` only carries the latter, which nothing sets by default -- so this field
             # was empty for every agent on the host and clients fell back to the pane id.
@@ -1396,7 +1417,7 @@ def list_panes_from_host(remote=None):
             # activity rather than a stable session name. Idle and done panes report either
             # nothing or the harness's own banner, which says less than the cwd it would
             # displace on a client, so activity_title drops those.
-            "title": activity_title(p.get("terminal_title_stripped"), p.get("agent", "")),
+            "title": activity_title(p.get("terminal_title_stripped"), harness),
             # Which pane herdr itself has in front. Exactly one pane per host is focused, so a
             # client can mark where the operator actually is, and offer to move them (see the
             # `focus` message) instead of only ever listing.
