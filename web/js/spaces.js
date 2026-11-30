@@ -76,7 +76,17 @@ function render() {
   const strips = chipStripScroll(list);
   list.innerHTML = activeWorkspace ? renderSpaceView(rows) : renderHerd(rows, occupied);
   restoreChipStripScroll(list, strips);
+  markOpenCard();
   bindRowHandlers();
+}
+
+// Which row is the open session. Only visible where the list stays up beside a session (the split
+// view on a regular-width touch screen), but cheap enough to keep true everywhere.
+function markOpenCard() {
+  for (const el of document.querySelectorAll('#agents [data-pane-id]')) {
+    if (el.dataset.paneId === activePane) el.setAttribute('aria-current', 'true');
+    else el.removeAttribute('aria-current');
+  }
 }
 
 // A rebuild is not a gesture, and this list rebuilds on every `agents` snapshot -- every two
