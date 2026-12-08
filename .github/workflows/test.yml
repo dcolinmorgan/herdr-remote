@@ -29,7 +29,7 @@ jobs:
         run: sh tests/run.sh
 
   herdi-mac:
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7

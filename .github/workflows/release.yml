@@ -79,12 +79,13 @@ jobs:
   macos:
     name: macOS
     needs: versions
-    # Pinned, not macos-latest: Package.swift targets macOS 14 while the runner label decides
-    # which SDK and which Swift compile it. An image bump should be a commit, not a surprise on
-    # a release day. It must name a label this repo can actually get: macos-14 was retired, and
-    # macos-15 queued forever here -- every macOS job from 2026-11-23 on was cancelled without
-    # running a step, which is why four PRs merged with no Swift compile behind them.
-    runs-on: macos-26
+    # macos-latest, which is the only macOS label this repo can actually get a runner for.
+    # Pinning was the earlier intent, but macos-14 was retired and neither macos-15 nor macos-26
+    # is ever granted here: every macOS job from 2026-11-23 on sat queued and was cancelled
+    # without running a step, which is why four PRs merged with no Swift compile behind them and
+    # why the first v0.9.0 release build published nothing. macos-latest is macos-26-arm64 today;
+    # Package.swift targets macOS 14, so an image bump shows up as a compile failure here first.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       # dmg.sh rebuilds through build.sh itself and names the DMG from the version it
