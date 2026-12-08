@@ -44,7 +44,8 @@ The relay reads `visible` for exactly this reason (`PROMPT_READ_SOURCE`).
 
 | Path | What | Language |
 |------|------|----------|
-| `relay/herdr_relay.py` | WebSocket+HTTP relay server | Python (websockets, zeroconf) |
+| `relay/herdr_relay.py` | WebSocket+HTTP relay server (`herdr` and `herdr-core` `hc`) | Python (websockets, zeroconf) |
+| `relay/hc_backend.py` | `herdr-core` (`hc` + `herdr-app`) JSON-RPC backend adapter | Python (stdlib only) |
 | `relay/transcript.py` | Agent transcript reader behind `get_history` | Python (stdlib only) |
 | `relay/uploads.py` | Naming, placement and sweep rules for files a client uploads | Python (stdlib only) |
 | `relay/herdr_telegram.py` | Telegram bot client | Python (python-telegram-bot) |
@@ -97,6 +98,8 @@ cd herdi-win && ./build.ps1
 | `HERDR_REMOTES` | Comma-separated SSH targets to poll |
 | `HERDR_SSH_CONTROL_PATH` | Override the SSH multiplexing control socket (default `<log dir>/ssh-%C`; skipped on Windows, or when the path would exceed the AF_UNIX limit) |
 | `HERDR_BIN` | Path to herdr binary (default: `/opt/homebrew/bin/herdr`) |
+| `HERDR_BACKEND` | Backend runtime: `auto` (default — uses `herdr`, falling back to `hc`), `herdr`, or `hc` (`herdr-core` / Herdr Desktop App) |
+| `HC_BIN` / `HERDR_APP_BIN` | Paths to `hc` and `herdr-app` when using `herdr-core` / Herdr Desktop |
 | `HERDR_RELAY` | Relay URL used by clients (default: `ws://127.0.0.1:8375`) |
 | `HERDR_SESSION` | Boot-time default herdr session; a client can override it per source at runtime via `session_switch` |
 | `HERDR_SHELL_PANES` | Set to `1` to list, read and **write** the panes with no agent in them (default off — writing to one is arbitrary command execution; see SECURITY.md) |

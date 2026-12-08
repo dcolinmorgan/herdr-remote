@@ -278,8 +278,8 @@ uv run relay/herdr_relay.py
 - Windows 10 1809+ (tray app, relay/web/TUI/Telegram)
 - Python 3.10+ with [uv](https://docs.astral.sh/uv/) (relay/TUI/bot)
 - `cloudflared` (for remote access)
-- herdr 0.7+
-- Zero-dep plugin: [`herdr-push`](https://github.com/dcolinmorgan/herdr-push)
+- herdr 0.7+ **or** [herdr-core (`hc`)](https://herdr.dev/core/) / Herdr Desktop App (`HERDR_BACKEND=auto` detects `hc` automatically when classic `herdr` is not running, or set `HERDR_BACKEND=hc` explicitly; live OSC 7501 status updates stream via `hc events` without needing `herdr-push`)
+- Zero-dep plugin (classic `herdr` TUI only): [`herdr-push`](https://github.com/dcolinmorgan/herdr-push)
 
 ## Changelog
 

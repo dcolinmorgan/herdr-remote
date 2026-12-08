@@ -52,6 +52,18 @@ except ModuleNotFoundError:
     uploads = module_from_spec(_uploads_spec)
     _uploads_spec.loader.exec_module(uploads)
 
+try:
+    import hc_backend
+except ModuleNotFoundError:
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    _hc_spec = spec_from_file_location(
+        "herdr_remote_hc_backend",
+        os.path.join(os.path.dirname(__file__), "hc_backend.py"),
+    )
+    hc_backend = module_from_spec(_hc_spec)
+    _hc_spec.loader.exec_module(hc_backend)
+
 def _get_log_dir():
     if sys.platform == "darwin":
         return os.path.expanduser("~/Library/Logs/herdr-remote")
@@ -85,6 +97,24 @@ HERDR = (
     or ("herdr" if sys.platform == "win32" else "/opt/homebrew/bin/herdr")
 )
 REMOTE_HERDR = os.environ.get("HERDR_REMOTE_BIN", "herdr")
+BACKEND_MODE = (os.environ.get("HERDR_BACKEND", "auto") or "auto").strip().lower()
+if BACKEND_MODE not in {"auto", "herdr", "hc"}:
+    raise SystemExit(f"Unsupported HERDR_BACKEND {BACKEND_MODE!r}; expected auto, herdr, or hc")
+_EXPLICIT_HERDR_BIN = bool(os.environ.get("HERDR_BIN", "").strip())
+_EXPLICIT_HC_BIN = bool(os.environ.get("HC_BIN", "").strip())
+HC_BIN = (
+    os.environ.get("HC_BIN")
+    or shutil.which("hc")
+    or ("hc" if sys.platform == "win32" else os.path.expanduser("~/.local/bin/hc"))
+)
+REMOTE_HC_BIN = os.environ.get("HERDR_REMOTE_HC_BIN", "hc")
+HERDR_APP_BIN = (
+    os.environ.get("HERDR_APP_BIN")
+    or shutil.which("herdr-app")
+    or ("herdr-app" if sys.platform == "win32" else os.path.expanduser("~/.local/bin/herdr-app"))
+)
+REMOTE_HERDR_APP_BIN = os.environ.get("HERDR_REMOTE_APP_BIN", "herdr-app")
+_host_backend = {}
 # Panes with no agent in them. herdr reports 30 panes on this host and only 10 hold an agent, so
 # two thirds of the operator's terminals are invisible to every client. Listing and reading them
 # costs nothing extra -- they come out of the same `pane list` the poll already runs -- but
@@ -934,17 +964,7 @@ def _remote_lock(remote):
         return remote_lock
 
 
-def _invoke_herdr(*args, remote=None):
-    """Run one herdr command, locally or over SSH. BLOCKING -- never call this from the loop.
-
-    Every herdr call is a subprocess. Locally that is a few ms, but a read reaching past the
-    viewport costs seconds and an SSH call can run to the timeout below, and for that whole time
-    an inline caller serves no other client, runs no poll tick and sends no broadcast. Everything
-    reachable from async code goes through asyncio.to_thread.
-
-    Only the SSH branch touches shared state (_remote_locks, behind _remote_locks_guard), so the
-    worker threads need no further synchronising.
-    """
+def _invoke_classic_herdr(*args, remote=None):
     session = active_session_for(remote)
     if remote:
         cmd = ["ssh", *SSH_BASE_ARGS, remote]
@@ -952,14 +972,85 @@ def _invoke_herdr(*args, remote=None):
             # An env= would not survive ssh; the remote shell applies this.
             cmd.append(f"HERDR_SESSION={shlex.quote(session)}")
         cmd += [REMOTE_HERDR, *(shlex.quote(str(arg)) for arg in args)]
-        with _remote_lock(remote):
-            return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+        try:
+            with _remote_lock(remote):
+                return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+        except FileNotFoundError:
+            return subprocess.CompletedProcess(args=cmd, returncode=127, stdout="", stderr="ssh not found")
 
     cmd = [HERDR, *args]
-    return subprocess.run(
-        cmd, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=15, env=_herdr_env(session),
+    try:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=15, env=_herdr_env(session),
+        )
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(args=cmd, returncode=127, stdout="", stderr="herdr not found")
+
+
+def _invoke_hc(*args, remote=None):
+    return hc_backend.invoke_as_herdr(
+        *args,
+        hc_bin=HC_BIN,
+        remote=remote,
+        remote_hc_bin=REMOTE_HC_BIN,
+        app_bin=HERDR_APP_BIN,
+        remote_app_bin=REMOTE_HERDR_APP_BIN,
+        ssh_args=SSH_BASE_ARGS,
+        remote_lock=_remote_lock(remote) if remote else None,
     )
+
+
+def _herdr_pane_list_answered(proc):
+    if getattr(proc, "returncode", 1) != 0:
+        return False
+    raw = (getattr(proc, "stdout", "") or "").strip()
+    if not raw:
+        return True
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(data, dict) and "error" not in data
+
+
+def _invoke_herdr(*args, remote=None):
+    """Run one herdr (or herdr-core `hc`) command, locally or over SSH. BLOCKING -- never call from loop.
+
+    Every call is a subprocess. Locally that is a few ms, but a read reaching past the viewport
+    costs seconds and an SSH call can run to the timeout, so everything reachable from async code
+    goes through asyncio.to_thread.
+    """
+    host_key = remote or "local"
+    if BACKEND_MODE == "hc":
+        _host_backend[host_key] = "hc"
+        return _invoke_hc(*args, remote=remote)
+    if BACKEND_MODE == "herdr":
+        _host_backend[host_key] = "herdr"
+        return _invoke_classic_herdr(*args, remote=remote)
+
+    allow_hc_fallback = (remote is not None) or (not _EXPLICIT_HERDR_BIN) or _EXPLICIT_HC_BIN
+    if args[:2] == ("pane", "list"):
+        if allow_hc_fallback and _host_backend.get(host_key) == "hc":
+            hc_res = _invoke_hc(*args, remote=remote)
+            if hc_res.returncode == 0:
+                return hc_res
+        classic = _invoke_classic_herdr(*args, remote=remote)
+        if _herdr_pane_list_answered(classic):
+            _host_backend[host_key] = "herdr"
+            return classic
+        if allow_hc_fallback:
+            hc_res = _invoke_hc(*args, remote=remote)
+            if hc_res.returncode == 0:
+                if _host_backend.get(host_key) != "hc":
+                    log.info("Detected herdr-core (hc) backend on %s", host_key)
+                _host_backend[host_key] = "hc"
+                return hc_res
+        return classic
+
+    if _host_backend.get(host_key) == "hc":
+        return _invoke_hc(*args, remote=remote)
+    return _invoke_classic_herdr(*args, remote=remote)
 
 
 def transcript_ssh(remote, script, ssh_args=()):
@@ -1017,6 +1108,8 @@ def store_upload(spool_path, pane_id, name):
             raise OSError(f"upload to {remote} exited {code}")
         path = lines[-1]
         os.remove(spool_path)
+    elif _host_backend.get("local") == "hc" and hc_backend.is_federated_pane_id(pane_id):
+        path = hc_backend.put_file_via_hc(spool_path, pane_id, name, hc_bin=HC_BIN)
     else:
         path = uploads.place_local(spool_path, UPLOAD_ROOT, folder, name)
     entry = {
@@ -2913,7 +3006,65 @@ async def send_current_snapshot(ws):
         )))
 
 
+_poll_wakeup = None
+
+
+def request_poll_wakeup():
+    if _poll_wakeup is not None:
+        _poll_wakeup.set()
+
+
+async def hc_event_loop():
+    """Follow local `hc events --json` so OSC 7501 status changes wake `poll_loop` immediately."""
+    if BACKEND_MODE == "herdr":
+        return
+    while True:
+        if BACKEND_MODE != "hc" and _host_backend.get("local") != "hc":
+            await asyncio.sleep(POLL_INTERVAL)
+            continue
+        proc = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                HC_BIN, "events", "--json",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            assert proc.stdout is not None
+            while True:
+                raw_line = await proc.stdout.readline()
+                if not raw_line:
+                    break
+                try:
+                    event = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                # Skip initial SubscribeResult (`terminals` + `seq`) and periodic heartbeats.
+                if "terminals" in event or event.get("method") == "heartbeat" or event.get("kind") == "heartbeat":
+                    continue
+                hc_backend.clear_cache("local")
+                request_poll_wakeup()
+        except asyncio.CancelledError:
+            if proc is not None and proc.returncode is None:
+                proc.terminate()
+                await proc.wait()
+            raise
+        except Exception as exc:
+            log.debug("hc events stream ended (%s); retrying", exc)
+        finally:
+            if proc is not None and proc.returncode is None:
+                proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=2)
+                except asyncio.TimeoutError:
+                    proc.kill()
+        await asyncio.sleep(5)
+
+
 async def poll_loop():
+    global _poll_wakeup
+    _poll_wakeup = asyncio.Event()
     cycle = 0
     while True:
         try:
@@ -2923,7 +3074,11 @@ async def poll_loop():
         except Exception:
             log.exception("poll cycle failed; retrying")
         cycle += 1
-        await asyncio.sleep(POLL_INTERVAL)
+        try:
+            await asyncio.wait_for(_poll_wakeup.wait(), timeout=POLL_INTERVAL)
+            _poll_wakeup.clear()
+        except asyncio.TimeoutError:
+            pass
 
 
 def probe_idle_questions(agents):
@@ -4323,7 +4478,11 @@ async def main():
             )
         except OSError:
             log.warning("UDP 8376 in use, plugin push disabled")
-        tasks = [asyncio.create_task(poll_loop()), asyncio.create_task(event_push())]
+        tasks = [
+            asyncio.create_task(poll_loop()),
+            asyncio.create_task(event_push()),
+            asyncio.create_task(hc_event_loop()),
+        ]
         # ping_timeout defaults to 20s, which a phone cannot meet: Android dozes the radio in a
         # backgrounded tab and the pong lands late, so the server hangs up on a client that is
         # fine. Keep pinging (it holds the proxy path open) but give the pong room.

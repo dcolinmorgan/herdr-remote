@@ -23,8 +23,11 @@ echo ""
 # --- Relay ---
 echo "=== Relay ==="
 echo "1. relay syntax"
-"$PYTHON" -c "import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))" "$DIR/relay/herdr_relay.py" 2>/dev/null
-assert_eq "$?" "0" "herdr_relay.py parses"
+"$PYTHON" -c "import ast, pathlib, sys
+for p in sys.argv[1:]:
+    ast.parse(pathlib.Path(p).read_text(encoding='utf-8'))
+" "$DIR/relay/herdr_relay.py" "$DIR/relay/hc_backend.py" 2>/dev/null
+assert_eq "$?" "0" "herdr_relay.py + hc_backend.py parse"
 
 echo "1b. relay behavior"
 uv run --with 'python-telegram-bot>=21.0' --with 'websockets>=14.0' --with 'cryptography>=43' \
