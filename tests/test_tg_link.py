@@ -1,4 +1,5 @@
 """Sealed Telegram link: the wire carries ciphertext, and only an authorized chat can open a command."""
+import base64
 import os
 from pathlib import Path
 import sys
@@ -62,7 +63,14 @@ class SealTests(unittest.TestCase):
         wire = tg_link.seal(tg_link.new_request("read", "w9:p4", now=1_700_000_000), key=secret, chat_id=CHAT)
         self.assertIsNone(tg_link.open_sealed(wire, key=key(), chat_id=CHAT))
         self.assertIsNone(tg_link.open_sealed(wire, key=secret, chat_id="99"))
-        flipped = wire[:-1] + ("A" if wire[-1] != "A" else "B")
+        # Flip a bit of the ciphertext itself, then re-encode. Swapping the last base64
+        # character does not reliably change anything: the body is not a multiple of three
+        # bytes, so that character carries unused low bits and a quarter of all seals decode
+        # to the very same bytes -- a tamper test that passes on luck.
+        blob = bytearray(tg_link._b64decode(wire[len(tg_link.PREFIX):]))
+        blob[-1] ^= 0x01
+        flipped = tg_link.PREFIX + base64.urlsafe_b64encode(bytes(blob)).decode().rstrip("=")
+        self.assertNotEqual(flipped, wire)
         self.assertIsNone(tg_link.open_sealed(flipped, key=secret, chat_id=CHAT))
         self.assertIsNone(tg_link.load_key())
 
