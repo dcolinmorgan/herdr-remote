@@ -29,7 +29,7 @@ jobs:
         run: sh tests/run.sh
 
   herdi-mac:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -39,3 +39,15 @@ jobs:
       - name: Run the prompt scanner tests
         working-directory: herdi-mac
         run: ./test.sh
+
+  herdi-win:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+      - name: Compile Herdi (Windows)
+        working-directory: herdi-win
+        run: dotnet build -c Release

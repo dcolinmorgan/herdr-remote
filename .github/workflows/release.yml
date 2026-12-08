@@ -79,10 +79,10 @@ jobs:
   macos:
     name: macOS
     needs: versions
-    # Pinned, not macos-latest: the app targets macOS 14 and the runner label decides
-    # which SDK and which Swift compile it. An image bump should be a commit, not a
-    # surprise on a release day.
-    runs-on: macos-14
+    # Pinned, not macos-latest: Package.swift targets macOS 14 while the runner label decides
+    # which SDK and which Swift compile it (GitHub retired macos-14). An image bump should be
+    # a commit, not a surprise on a release day.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       # dmg.sh rebuilds through build.sh itself and names the DMG from the version it
