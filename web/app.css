@@ -505,7 +505,10 @@ body { font-family: var(--font-mono); background: var(--bg); color: var(--text);
 
 /* Desktop */
 @media (min-width: 768px) {
-  body { max-width: 960px; margin: 0 auto; padding: 0 16px; }
+  /* max(), not a flat 16px: a landscape phone (the unfolded iPhone Duo keeps its status bar and
+     Dynamic Island down the right edge) has side insets, and a flat value overwrote the env()
+     padding the base rule sets. env() is 0 on a desktop, so nothing moves there. */
+  body { max-width: 960px; margin: 0 auto; padding: 0 max(16px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(16px, env(safe-area-inset-left, 0px)); }
   /* relative, not static: the history panel is absolutely positioned, and a static parent sent it
      to the viewport instead -- full-bleed and over the app header. */
   .terminal-view { position: relative; display: none; top: auto; }
@@ -536,6 +539,40 @@ body { font-family: var(--font-mono); background: var(--bg); color: var(--text);
   .term-input { padding: 5px 8px; gap: 4px; }
   .term-keys { padding: 5px 8px; }
 }
+/* Regular width under a finger: the unfolded iPhone Duo (890x626pt), an iPad. Apple's HIG answer
+   for regular width is a split view rather than a stretched phone, so the herd stays up as a
+   sidebar while a session is open and switching agents is one tap instead of Back + tap. It is
+   CSS off `:has()`, so folding the phone mid-session (466pt wide) falls straight back to the
+   one-column session with nothing in JS to reconcile; the inline `display:none` openTerminal puts
+   on the list is what the !important beats, and only here. A panel deactivates the session, so it
+   leaves this layout too. Fine pointers keep the desktop layout above. */
+@media (min-width: 768px) and (pointer: coarse) {
+  body:has(#terminalView.active) {
+    max-width: none; height: 100dvh; overflow: hidden;
+    /* Left inset only. The right edge is where the unfolded Duo draws its status bar and Dynamic
+       Island; the terminal output runs under it the way scrolling content runs under any iOS bar,
+       and everything a finger has to hit insets itself below. The bottom is the session's own
+       `padding-bottom`, and the sidebar is a scroller, so it may pass under the home indicator. */
+    padding: 0 0 0 env(safe-area-inset-left, 0px);
+    display: grid; grid-template-columns: clamp(280px, 36%, 360px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+  }
+  body:has(#terminalView.active) .header { grid-column: 1 / -1; padding-right: calc(14px + env(safe-area-inset-right, 0px)); }
+  body:has(#terminalView.active) #agentListView { display: block !important; grid-column: 1; grid-row: 2; min-height: 0; border-right: 1px solid var(--border); }
+  body:has(#terminalView.active) #agentListView .agents { grid-template-columns: minmax(0, 1fr); }
+  /* inset: 0 because the base rule's `top: <header height>` is an OFFSET once the desktop rule
+     makes this `position: relative`, and it pushed the session 44px off the bottom of the grid. */
+  body:has(#terminalView.active) .terminal-view.active { grid-column: 2; grid-row: 2; height: auto; min-height: 0; inset: 0; padding-right: env(safe-area-inset-right, 0px); }
+  /* The one child that bleeds back out: read-only output, no controls in it. */
+  body:has(#terminalView.active) .term-content { margin-right: calc(-1 * env(safe-area-inset-right, 0px)); }
+  /* 626pt tall: header, session chrome and the key pad leave ~360 for output, so the desktop's
+     400px floor pushed the input row off the bottom of the unfolded screen. */
+  .term-content { min-height: 0; }
+}
+/* The sidebar's "you are here". Blue is selection on this page; a tint, not a fill, because the
+   card's dot carries the triage colour. Set by markOpenCard. */
+.agent[aria-current="true"] { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 12%, var(--surface)); }
+/* iOS keeps :hover on whatever was tapped last, so on touch the lift stuck to the card just opened. */
+@media (hover: none) { .agent:hover { transform: none; box-shadow: var(--shadow-sm); } }
 @media (pointer: fine) {
   .quick-actions button { flex: none; min-width: auto; padding: 8px 18px; }
 }

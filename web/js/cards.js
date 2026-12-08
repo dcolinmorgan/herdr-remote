@@ -504,6 +504,7 @@ function openTerminal(paneId) {
     sibsAnchoredTo = null;
   }
   activePane = paneId;
+  markOpenCard();
   const a = agents.find(x => x.pane_id===paneId);
   const shell = shellPane(paneId);
   // A terminal is named by its id, because its directory usually is not unique on the host. The

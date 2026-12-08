@@ -169,7 +169,7 @@ function mirrorTick() {
 function closeTerminal() { navClose('terminal', hideTerminal); }
 
 function hideTerminal() {
-  activePane = null; clearInterval(refreshInterval);
+  activePane = null; clearInterval(refreshInterval); markOpenCard();
   document.getElementById('terminalView').classList.remove('active');
   document.getElementById('agentListView').style.display = '';
 }
