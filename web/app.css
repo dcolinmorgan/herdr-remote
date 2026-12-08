@@ -557,7 +557,7 @@ body { font-family: var(--font-mono); background: var(--bg); color: var(--text);
     display: grid; grid-template-columns: clamp(280px, 36%, 360px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
   }
   body:has(#terminalView.active) .header { grid-column: 1 / -1; padding-right: calc(14px + env(safe-area-inset-right, 0px)); }
-  body:has(#terminalView.active) #agentListView { display: block !important; grid-column: 1; grid-row: 2; min-height: 0; border-right: 1px solid var(--border); }
+  body:has(#terminalView.active) #agentListView { display: block !important; grid-column: 1; grid-row: 2; min-height: 0; padding-bottom: env(safe-area-inset-bottom, 0px); overscroll-behavior: contain; border-right: 1px solid var(--border); }
   body:has(#terminalView.active) #agentListView .agents { grid-template-columns: minmax(0, 1fr); }
   /* inset: 0 because the base rule's `top: <header height>` is an OFFSET once the desktop rule
      makes this `position: relative`, and it pushed the session 44px off the bottom of the grid. */
