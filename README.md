@@ -184,7 +184,7 @@ Finished and blocked notifications include **Open output & reply**. You can also
 
 The bot token stays on the herdr machine. The other computer logs in once as your Telegram user. A bot does not receive messages it sends itself, and a second program polling `getUpdates` would take the approval bot's messages, so the client is a user session.
 
-On the herdr machine, generate a key, put it in the environment of the bot as `HERDR_TG_LINK_KEY`, and keep `HERDR_TG_CHAT_ID` set. Envelopes are ignored until the chat id is set. Restart the bot after adding the key.
+On the herdr machine, generate a key, put it in `~/.config/herdr-remote/secrets.env` (or the bot's environment) as `HERDR_TG_LINK_KEY`, and keep `HERDR_TG_CHAT_ID` set. Envelopes are ignored until the chat id is set. Restart the bot after adding the key.
 
 ```bash
 uv run relay/herdr_tg.py keygen
@@ -201,7 +201,7 @@ uv run relay/herdr_tg.py send my-project "run the tests"
 uv run relay/herdr_tg.py shell my-project
 ```
 
-`send` submits an agent prompt, the same path as `/send`. It is not a terminal: full-screen programs and streaming logs are out of scope. `interrupt` sends Ctrl+C. The chat shows ciphertext on purpose.
+`send` submits an agent prompt, the same path as `/send`. Inside `shell`, `/read` fetches recent pane output and `/interrupt` sends Ctrl+C over a single persistent Telegram connection. It is not a PTY: full-screen programs and streaming logs are out of scope. The chat shows ciphertext on purpose.
 
 ## Iris Chat
 

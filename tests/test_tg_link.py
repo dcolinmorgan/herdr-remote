@@ -258,11 +258,70 @@ class CliTests(unittest.IsolatedAsyncioTestCase):
 
         fake = Fake()
         written = []
-        code = await herdr_tg.run_shell(fake, "billing", ["", "run the tests", "nope", "exit"], written.append)
+        code = await herdr_tg.run_shell(fake, "billing", ["", "run the tests", "/read", "/interrupt", "/help", "nope", "exit"], written.append)
         self.assertEqual(code, 0)
-        self.assertEqual(fake.calls, [("prompt", "billing", "run the tests"), ("prompt", "billing", "nope")])
+        self.assertEqual(
+            fake.calls,
+            [
+                ("prompt", "billing", "run the tests"),
+                ("read", "billing", ""),
+                ("interrupt", "billing", ""),
+                ("prompt", "billing", "nope"),
+            ],
+        )
         self.assertIn("error: relay rejected the command\n", written)
+        self.assertTrue(any("shell commands:" in line for line in written))
         self.assertTrue(any("Connected to billing" in line for line in written))
+
+    async def test_exchange_reuses_one_client_within_async_context(self):
+        secret = key()
+        connects = 0
+        disconnects = 0
+        sent_messages = []
+
+        class FakeTelegramClient:
+            async def connect(self):
+                nonlocal connects
+                connects += 1
+
+            async def disconnect(self):
+                nonlocal disconnects
+                disconnects += 1
+
+            async def is_user_authorized(self):
+                return True
+
+            async def get_entity(self, target):
+                return f"entity:{target}"
+
+            async def send_message(self, target, payload):
+                msg_id = len(sent_messages) + 10
+                reply = await tg_link.dispatch(
+                    payload, chat_id=CHAT, key=secret, agents=AGENTS, relay_up=True,
+                    read=AsyncMock(return_value="pane-tail"),
+                    prompt=AsyncMock(), interrupt=AsyncMock(),
+                    now=int(__import__("time").time()), replay=tg_link.ReplayWindow(),
+                )
+                sent_messages.append((msg_id, reply))
+                return SimpleNamespace(id=msg_id)
+
+            async def iter_messages(self, target, min_id=0, limit=20):
+                for msg_id, reply in sent_messages:
+                    yield SimpleNamespace(
+                        out=False,
+                        text=reply,
+                        reply_to=SimpleNamespace(reply_to_msg_id=msg_id),
+                    )
+
+        exchange = herdr_tg.TelegramUserExchange(
+            12345, "hash", CHAT, "MyBot", client_factory=lambda *_: FakeTelegramClient()
+        )
+        session = herdr_tg.Session(secret, CHAT, exchange.exchange, lifecycle=exchange)
+        async with session:
+            self.assertEqual(await session.request("prompt", "w9:p4", "hi"), "sent")
+            self.assertEqual(await session.request("read", "w9:p4"), "pane-tail")
+        self.assertEqual(connects, 1)
+        self.assertEqual(disconnects, 1)
 
     async def test_client_and_bot_agree_on_one_exchange(self):
         secret = key()

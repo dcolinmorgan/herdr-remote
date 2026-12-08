@@ -34,11 +34,19 @@ HELP = """usage: herdr-tg <command>
   read <pane>                print recent output
   send <pane> <text>         submit an agent prompt
   interrupt <pane>           send Ctrl+C
-  shell <pane>               prompt, send, print, until exit
+  shell <pane>               interactive loop (/read, /interrupt, exit)
 
 Environment, on this computer: HERDR_TG_LINK_KEY, HERDR_TG_CHAT_ID,
 HERDR_TG_API_ID, HERDR_TG_API_HASH, and HERDR_TG_BOT (the bot's username).
 The bot token stays on the herdr machine.
+"""
+
+SHELL_HELP = """shell commands:
+  <text>        send an agent prompt to this pane
+  /read         print recent pane output
+  /interrupt    send Ctrl+C to this pane
+  /help         show this summary
+  exit          close the shell
 """
 
 SESSION_NAME = "tg-link"
@@ -84,10 +92,20 @@ def link_settings():
 class Session:
     """One sealed request and the matching sealed reply."""
 
-    def __init__(self, key, chat_id, exchange):
+    def __init__(self, key, chat_id, exchange, lifecycle=None):
         self.key = key
         self.chat_id = str(chat_id)
         self.exchange = exchange
+        self._lifecycle = lifecycle
+
+    async def __aenter__(self):
+        if self._lifecycle is not None:
+            await self._lifecycle.__aenter__()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if self._lifecycle is not None:
+            await self._lifecycle.__aexit__(exc_type, exc, tb)
 
     async def request(self, op, pane, text=""):
         payload = tg_link.new_request(op, pane, text)
@@ -109,29 +127,52 @@ class TelegramUserExchange:
     call would take the approval bot's messages away from it.
     """
 
-    def __init__(self, api_id, api_hash, chat_id, bot, timeout=REPLY_TIMEOUT):
+    def __init__(self, api_id, api_hash, chat_id, bot, timeout=REPLY_TIMEOUT, client_factory=None):
         self.api_id = api_id
         self.api_hash = api_hash
         self.chat_id = str(chat_id)
         self.bot = bot
         self.timeout = timeout
+        self._client_factory = client_factory
+        self._client = None
+        self._target_entity = None
 
-    async def exchange(self, payload):
+    def _new_client(self):
+        if self._client_factory is not None:
+            return self._client_factory(session_base(), self.api_id, self.api_hash)
         from telethon import TelegramClient
 
-        client = TelegramClient(session_base(), self.api_id, self.api_hash)
-        await client.connect()
-        try:
-            if not await client.is_user_authorized():
-                raise SystemExit("This computer is not logged in. Run `herdr-tg login` once.")
-            target = await self._target(client)
-            sent = await client.send_message(target, payload)
-            reply = await self._wait(client, target, sent.id)
-        finally:
+        return TelegramClient(session_base(), self.api_id, self.api_hash)
+
+    async def __aenter__(self):
+        if self._client is None:
+            client = self._new_client()
+            await client.connect()
+            try:
+                if not await client.is_user_authorized():
+                    raise SystemExit("This computer is not logged in. Run `herdr-tg login` once.")
+                self._target_entity = await self._target(client)
+            except BaseException:
+                await client.disconnect()
+                raise
+            self._client = client
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        client, self._client, self._target_entity = self._client, None, None
+        if client is not None:
             await client.disconnect()
-        if reply is None:
-            raise RuntimeError("no encrypted reply from the herdr machine")
-        return reply
+
+    async def exchange(self, payload):
+        if self._client is not None:
+            sent = await self._client.send_message(self._target_entity, payload)
+            reply = await self._wait(self._client, self._target_entity, sent.id)
+            if reply is None:
+                raise RuntimeError("no encrypted reply from the herdr machine")
+            return reply
+
+        async with self:
+            return await self.exchange(payload)
 
     async def _target(self, client):
         if self.chat_id.startswith("-"):
@@ -169,18 +210,27 @@ async def login():
 def build_session():
     api_id, api_hash, key, chat_id, bot = link_settings()
     exchange = TelegramUserExchange(api_id, api_hash, chat_id, bot)
-    return Session(key, chat_id, exchange.exchange)
+    return Session(key, chat_id, exchange.exchange, lifecycle=exchange)
 
 
 async def run_shell(session, pane, lines, write):
-    write(f"Connected to {pane}. Commands are encrypted. `exit` quits.\n")
+    write(f"Connected to {pane}. Commands are encrypted. `/read`, `/interrupt`, or `exit`.\n")
     for line in lines:
-        if line.strip() in {"exit", "quit"}:
+        stripped = line.strip()
+        if stripped in {"exit", "quit", "/exit", "/quit"}:
             return 0
-        if not line.strip():
+        if not stripped:
+            continue
+        if stripped in {"/help", ":help", "?"}:
+            write(SHELL_HELP)
             continue
         try:
-            result = await session.request("prompt", pane, line)
+            if stripped in {"/read", ":read"}:
+                result = await session.request("read", pane)
+            elif stripped in {"/interrupt", ":interrupt", "/ctrl-c"}:
+                result = await session.request("interrupt", pane)
+            else:
+                result = await session.request("prompt", pane, line)
         except Exception as exc:
             write(f"error: {exc}\n")
             continue
@@ -208,16 +258,20 @@ async def _command(argv):
         await login()
         return 0
     if command == "read" and len(rest) == 1:
-        print(await build_session().request("read", rest[0]))
+        async with build_session() as session:
+            print(await session.request("read", rest[0]))
         return 0
     if command == "interrupt" and len(rest) == 1:
-        print(await build_session().request("interrupt", rest[0]))
+        async with build_session() as session:
+            print(await session.request("interrupt", rest[0]))
         return 0
     if command == "send" and len(rest) >= 2:
-        print(await build_session().request("prompt", rest[0], " ".join(rest[1:])))
+        async with build_session() as session:
+            print(await session.request("prompt", rest[0], " ".join(rest[1:])))
         return 0
     if command == "shell" and len(rest) == 1:
-        return await run_shell(build_session(), rest[0], _stdin_lines(rest[0]), sys.stdout.write)
+        async with build_session() as session:
+            return await run_shell(session, rest[0], _stdin_lines(rest[0]), sys.stdout.write)
     print(HELP, end="", file=sys.stderr)
     return 2
 
