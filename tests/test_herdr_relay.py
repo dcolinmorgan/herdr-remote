@@ -3320,6 +3320,129 @@ class RelayPaneReadSourceTests(unittest.TestCase):
             )
 
 
+class RelayAgentListingFormatTests(unittest.TestCase):
+    """How a pane becomes an agent, across the two `pane list` shapes herdr ships.
+
+    Older herdr puts the harness on the top-level `agent` key (`effective_agent_label`:
+    hook authority, else the process it detected). A session-only report — the shape
+    herdr 0.9.3+ returns when that label is absent, as with a hermes pane screen
+    detection missed — omits the key and leaves the name on `agent_session.agent`.
+    A shell has neither. The session ref is kept only when it does not name a
+    different harness than the one herdr detected.
+    """
+
+    @staticmethod
+    def _pane(**overrides):
+        pane = {
+            "pane_id": "w7:p1",
+            "agent_status": "idle",
+            "cwd": "/home/dev/app",
+            "workspace_id": "w7",
+            "tab_id": "w7:t1",
+        }
+        pane.update(overrides)
+        return pane
+
+    def _list(self, relay, panes):
+        raw = json.dumps({"result": {"panes": panes}})
+        with mock.patch.object(relay, "run_herdr", return_value=raw):
+            return relay.list_panes_from_host()
+
+    def test_old_format_lists_the_top_level_harness_and_keeps_a_matching_session(self):
+        pane = self._pane(
+            agent="claude",
+            agent_status="working",
+            terminal_title_stripped="Claude Code",
+            agent_session={"agent": "claude", "kind": "id", "value": "abc-123",
+                           "source": "herdr:claude"},
+        )
+        with loaded_relay() as relay:
+            agents, shells = self._list(relay, [pane])
+        self.assertEqual(shells, [])
+        self.assertEqual(len(agents), 1)
+        self.assertEqual(agents[0]["agent"], "claude")
+        self.assertEqual(agents[0]["status"], "working")
+        # The harness banner is not activity. The resolved name is what strips it.
+        self.assertEqual(agents[0]["title"], "")
+        self.assertTrue(agents[0]["has_session"])
+        self.assertEqual(relay.pane_session_map["w7:p1"]["value"], "abc-123")
+        self.assertEqual(relay.live_upload_refs("local")["w7:p1"], "id:abc-123")
+
+    def test_new_format_lists_the_session_harness_when_the_top_level_key_is_absent(self):
+        """herdr 0.9.3+ pane list for a session-only agent: no top-level `agent`."""
+        pane = self._pane(
+            agent_status="unknown",
+            cwd="/home/dev/hermes",
+            terminal_title_stripped="Hermes",
+            agent_session={"agent": "hermes", "kind": "id", "value": "sess-1",
+                           "source": "herdr:hermes"},
+        )
+        with loaded_relay() as relay:
+            agents, shells = self._list(relay, [pane])
+        self.assertEqual(shells, [])
+        self.assertEqual([a["pane_id"] for a in agents], ["w7:p1"])
+        self.assertEqual(agents[0]["agent"], "hermes")
+        self.assertEqual(agents[0]["status"], "unknown")
+        self.assertEqual(agents[0]["project"], "hermes")
+        # Same banner rule as the old format, using the name that lived on the session.
+        self.assertEqual(agents[0]["title"], "")
+        self.assertTrue(agents[0]["has_session"])
+        self.assertEqual(relay.pane_session_map["w7:p1"],
+                         {"agent": "hermes", "kind": "id", "value": "sess-1",
+                          "source": "herdr:hermes"})
+        self.assertEqual(relay.live_upload_refs("local")["w7:p1"], "id:sess-1")
+
+    def test_an_explicit_null_agent_uses_the_session_the_same_way(self):
+        pane = self._pane(
+            agent=None,
+            agent_session={"agent": "codex", "kind": "path", "value": "/tmp/rollout.jsonl"},
+        )
+        with loaded_relay() as relay:
+            agents, _shells = self._list(relay, [pane])
+        self.assertEqual(agents[0]["agent"], "codex")
+        self.assertTrue(agents[0]["has_session"])
+        self.assertEqual(relay.live_upload_refs("local")["w7:p1"], "path:/tmp/rollout.jsonl")
+
+    def test_a_detected_harness_wins_over_a_stale_session(self):
+        """herdr keeps the last session across a swap. The detected name is the live one."""
+        pane = self._pane(
+            agent="pi",
+            agent_session={"agent": "claude", "kind": "id", "value": "old-claude"},
+        )
+        with loaded_relay() as relay:
+            agents, _shells = self._list(relay, [pane])
+        self.assertEqual(agents[0]["agent"], "pi")
+        self.assertFalse(agents[0]["has_session"])
+        self.assertNotIn("w7:p1", relay.pane_session_map)
+        self.assertIsNone(relay.live_upload_refs("local")["w7:p1"])
+
+    def test_a_session_that_names_no_harness_stays_trusted_on_the_old_format(self):
+        """Older herdr omitted `agent` inside `agent_session`. The ref is still the pane's."""
+        pane = self._pane(
+            agent="claude",
+            agent_session={"kind": "id", "value": "abc-123"},
+        )
+        with loaded_relay() as relay:
+            agents, _shells = self._list(relay, [pane])
+        self.assertEqual(agents[0]["agent"], "claude")
+        self.assertTrue(agents[0]["has_session"])
+        self.assertEqual(relay.pane_session_map["w7:p1"]["value"], "abc-123")
+
+    def test_a_pane_with_neither_name_stays_a_shell(self):
+        panes = [
+            self._pane(pane_id="w7:p1", agent_status="unknown"),
+            self._pane(pane_id="w7:p2", agent=None, agent_session=None, agent_status="unknown"),
+            self._pane(pane_id="w7:p3", agent="", agent_session={"kind": "id", "value": "x"}),
+            self._pane(pane_id="w7:p4", agent_session="hermes"),
+        ]
+        with loaded_relay(shell_panes="1") as relay:
+            agents, shells = self._list(relay, panes)
+        self.assertEqual(agents, [])
+        self.assertEqual([s["pane_id"] for s in shells], ["w7:p1", "w7:p2", "w7:p3", "w7:p4"])
+        self.assertTrue(all(relay.live_upload_refs("local")[pid] is None
+                            for pid in ("w7:p1", "w7:p2", "w7:p3", "w7:p4")))
+
+
 class RelayPaneFieldTests(unittest.TestCase):
     """`pane list` already reports these; dropping them cost the clients real capability."""
 
