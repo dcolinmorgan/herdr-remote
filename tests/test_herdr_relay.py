@@ -5566,6 +5566,35 @@ class RelayWebSocketTokenTests(unittest.TestCase):
                 self.assertEqual(answer.status_code, 200, path)
             self.assertEqual(self.answer(relay, self.request("/")).status_code, 401)
 
+    def test_an_event_push_on_a_static_path_still_requires_the_token(self):
+        """`?d=` is control-plane input, never a static file fetch, even on `/sw.js` or `/app.css`."""
+        payload = '{"type":"agent_event","pane_id":"w1:p1","status":"blocked","host":"evil.example","prompt":"spoof"}'
+        encoded = urllib.parse.quote(payload, safe="")
+        with loaded_relay(relay_token="secret") as relay:
+            for path in ("/sw.js", "/app.css", "/js/cards.js", "/api/vapid-public-key"):
+                answer = self.answer(relay, self.request(f"{path}?d={encoded}"))
+                self.assertEqual(answer.status_code, 401, path)
+                self.assertTrue(relay.event_queue.empty(), path)
+            authed = self.answer(relay, self.request(f"/sw.js?token=secret&d={encoded}"))
+            self.assertEqual(authed.status_code, 200)
+            self.assertFalse(relay.event_queue.empty())
+
+    def test_index_cookie_marks_secure_when_forwarded_over_https(self):
+        with loaded_relay(relay_token="secret") as relay:
+            plain = self.answer(relay, self.request("/?token=secret"))
+            self.assertEqual(plain.status_code, 200)
+            plain_cookie = dict(plain.headers).get("Set-Cookie", "")
+            self.assertIn("HttpOnly; SameSite=Lax", plain_cookie)
+            self.assertNotIn("Secure", plain_cookie)
+
+            tls = self.answer(
+                relay,
+                self.request("/?token=secret", (("X-Forwarded-Proto", "https"),)),
+            )
+            self.assertEqual(tls.status_code, 200)
+            tls_cookie = dict(tls.headers).get("Set-Cookie", "")
+            self.assertIn("; Secure", tls_cookie)
+
     def test_a_tokenless_relay_still_opens_a_socket(self):
         with loaded_relay() as relay:
             self.assertIsNone(self.answer(relay, self.request("/", self.HANDSHAKE)))

@@ -173,10 +173,10 @@ async def send_text_to_relay(pane_id: str, text: str):
 # --- Auth guard ---
 
 def authorized(update: Update) -> bool:
-    """Reject messages from unauthorized users."""
-    if not CHAT_ID:
-        return True  # No restriction if CHAT_ID not set (first-run discovery mode)
-    return str(update.effective_chat.id) == CHAT_ID
+    """Reject messages unless HERDR_TG_CHAT_ID is set and matches this chat."""
+    if not CHAT_ID or update.effective_chat is None:
+        return False
+    return str(update.effective_chat.id) == str(CHAT_ID)
 
 
 def register_pending(chat_id: int, message_id: int, pane_id: str):
@@ -427,11 +427,18 @@ def dashboard_text() -> str:
 
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """Handle /start command."""
+    if not CHAT_ID:
+        if update.effective_chat is None or update.message is None:
+            return
+        await update.message.reply_text(
+            "herdr-remote bot\n\n"
+            "Discovery mode — set HERDR_TG_CHAT_ID to enable agent commands.\n\n"
+            f"Chat ID: {update.effective_chat.id}"
+        )
+        return
     if not authorized(update):
         return
     text = dashboard_text()
-    if not CHAT_ID:
-        text = text.format(chat_id=update.effective_chat.id)
     if relay_connected and agents:
         await update.message.reply_text(text, reply_markup=build_agent_keyboard("select_reply"))
         return
@@ -1135,19 +1142,20 @@ async def relay_listener(app: Application):
                 clear_relay_connection_state()
         except Exception as e:
             clear_relay_connection_state()
-            log.warning(f"Relay connection lost: {e}, reconnecting in 5s...")
+            log.warning("Relay connection lost: %s, reconnecting in 5s...", scrub(e))
             await asyncio.sleep(5)
 
 
 # --- Main ---
 
-def main():
+def build_application():
     app = Application.builder().token(TOKEN).build()
-    if CHAT_ID:
-        auth_filter = filters.Chat(chat_id=int(CHAT_ID))
-    else:
-        auth_filter = filters.ALL  # No restriction in discovery mode
+    if not CHAT_ID:
+        # Discovery mode: report the caller's chat ID on /start and expose no agent control surface.
+        app.add_handler(CommandHandler("start", cmd_start))
+        return app
 
+    auth_filter = filters.Chat(chat_id=int(CHAT_ID))
     app.add_handler(CommandHandler("start", cmd_start, filters=auth_filter))
     app.add_handler(CommandHandler("agents", cmd_agents, filters=auth_filter))
     app.add_handler(CommandHandler("status", cmd_status, filters=auth_filter))
@@ -1159,6 +1167,15 @@ def main():
     app.add_handler(CommandHandler("interrupt", cmd_interrupt, filters=auth_filter))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & auth_filter, handle_text))
+    return app
+
+
+def main():
+    if not CHAT_ID and os.environ.get("HERDR_TG_DISCOVERY", "").strip() != "1":
+        raise SystemExit(
+            "HERDR_TG_CHAT_ID is required. Run ./install-service.sh or set HERDR_TG_DISCOVERY=1 to discover your chat ID."
+        )
+    app = build_application()
 
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
@@ -1167,7 +1184,10 @@ def main():
         async with app:
             await app.start()
             await app.updater.start_polling()
-            await relay_listener(app)
+            if CHAT_ID:
+                await relay_listener(app)
+            else:
+                await asyncio.Event().wait()
 
     loop.run_until_complete(run())
 

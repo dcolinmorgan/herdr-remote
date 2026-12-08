@@ -925,5 +925,45 @@ class ApprovalDoubleTapTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.bot.sent, [])
 
 
+class TelegramDiscoveryAndScrubSecurityTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.old_chat_id = tg.CHAT_ID
+        self.old_relay_token = tg._RELAY_TOKEN
+
+    def tearDown(self):
+        tg.CHAT_ID = self.old_chat_id
+        tg._RELAY_TOKEN = self.old_relay_token
+
+    async def test_unset_chat_id_registers_only_start_and_refuses_authorized(self):
+        tg.CHAT_ID = ""
+        self.assertFalse(tg.authorized(make_update(chat_id=42)))
+        app = tg.build_application()
+        handlers = [h for group in app.handlers.values() for h in group]
+        self.assertEqual(len(handlers), 1)
+        self.assertEqual(set(handlers[0].commands), {"start"})
+
+        # /start in discovery mode never exposes live agent counts or reply keyboards
+        tg.relay_connected = True
+        tg.agents = make_agents(2, status="blocked")
+        upd = make_update(chat_id=-999)
+        await tg.cmd_start(upd, SimpleNamespace(args=[]))
+        reply_text, reply_kwargs, _sent = upd.message.replies[0]
+        self.assertIn("Chat ID: -999", reply_text)
+        self.assertNotIn("blocked", reply_text)
+        self.assertIsNone(reply_kwargs.get("reply_markup"))
+
+    def test_scrub_redacts_relay_token_in_exception_text(self):
+        tg._RELAY_TOKEN = "super-secret-relay-token-value"
+        err = RuntimeError("failed opening ws://127.0.0.1:8375/?token=super-secret-relay-token-value")
+        scrubbed = tg.scrub(err)
+        self.assertNotIn("super-secret-relay-token-value", scrubbed)
+        self.assertIn("<redacted>", scrubbed)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HERDR_TG_DISCOVERY", None)
+            tg.CHAT_ID = ""
+            with self.assertRaises(SystemExit):
+                tg.main()
+
+
 if __name__ == "__main__":
     unittest.main()

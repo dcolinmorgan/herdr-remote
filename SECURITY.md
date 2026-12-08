@@ -27,8 +27,10 @@ Please do **not** open a public issue for security vulnerabilities.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.6.x   | :white_check_mark: |
-| < 0.6   | :x:                |
+| 0.8.x   | :white_check_mark: |
+| < 0.8   | :x:                |
+
+Tokenless public tunnels (`HERDR_TUNNEL_MODE=temp` or `named` without `HERDR_RELAY_TOKEN`) are unsupported and refused by both launchers.
 
 ## Security Best Practices
 

@@ -42,8 +42,16 @@ const DEMO_RELAY = 'wss://herdr-remote-demo.yyrzrh5wfg.workers.dev';
 const isDemo = location.hostname.includes('herdr-demo.pages.dev');
 const isSelfRelay = !isDemo && !location.hostname.includes('pages.dev') && !location.hostname.includes('localhost');
 const savedUrl = localStorage.getItem('herdr_relay_url') || (isSelfRelay ? autoRelayUrl : (isDemo ? DEMO_RELAY : ''));
-const urlToken = new URLSearchParams(location.search).get('token');
-if (urlToken) localStorage.setItem('herdr_relay_token', urlToken);
+const _initParams = new URLSearchParams(location.search);
+const urlToken = _initParams.get('token');
+if (urlToken) {
+  localStorage.setItem('herdr_relay_token', urlToken);
+  _initParams.delete('token');
+  const nextQuery = _initParams.toString();
+  try {
+    history.replaceState(history.state, '', location.pathname + (nextQuery ? '?' + nextQuery : '') + location.hash);
+  } catch (e) { /* file:// or restricted context */ }
+}
 const savedToken = localStorage.getItem('herdr_relay_token') || '';
 document.getElementById('relayUrl').value = savedUrl;
 document.getElementById('relayToken').value = savedToken;
@@ -240,10 +248,17 @@ function connect() {
   }
   wsRelayUrl = url;
   setStatus('connecting');
-  // Append token as query param if stored separately
+  // Same-origin HTTP(S) relays already planted an HttpOnly `herdr_token` cookie on the HTML
+  // response, so skip `?token=` there to keep the secret out of reverse-proxy / tunnel logs.
+  // Cross-origin relays (e.g. herdr-demo.pages.dev) still need `?token=` due to SameSite=Lax.
   const token = localStorage.getItem('herdr_relay_token');
   let wsUrl = url;
-  if (token) wsUrl += (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
+  let sameOriginHttp = false;
+  try {
+    const parsed = new URL(url);
+    sameOriginHttp = (location.protocol === 'http:' || location.protocol === 'https:') && parsed.host === location.host;
+  } catch (e) { /* relative or invalid URL */ }
+  if (token && !sameOriginHttp) wsUrl += (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
   const sock = new WebSocket(wsUrl);
   ws = sock;
   sock.onopen = () => { if (ws !== sock) return; setStatus('connected'); if(window.cue) cue('ready');

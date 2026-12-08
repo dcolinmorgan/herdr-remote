@@ -1,13 +1,13 @@
-.PHONY: relay-install relay-run relay-plugin ios-build
-
-relay-install:
-	pip install -r relay/requirements.txt
+.PHONY: relay-run relay-plugin ios-build test
 
 relay-run:
-	python3 relay/herdi_relay.py
+	uv run relay/herdr_relay.py
 
 relay-plugin:
-	herdr plugin link relay/
+	herdr plugin link .
 
 ios-build:
 	cd herdi-ios && swift build
+
+test:
+	sh tests/run.sh

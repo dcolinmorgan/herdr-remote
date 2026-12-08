@@ -4,7 +4,7 @@
 # dependencies = ["websockets>=14.0", "zeroconf>=0.80.0", "pywebpush>=2.0.0", "py-vapid>=1.9.0"]
 # ///
 """herdr-remote relay — polls herdr, accepts push events (HTTP POST + WebSocket + UDP), broadcasts to clients."""
-import asyncio, base64, binascii, hashlib, json, logging, os, re, secrets, shlex, shutil, signal, socket, subprocess, tempfile, threading, time
+import asyncio, base64, binascii, hashlib, hmac, json, logging, os, re, secrets, shlex, shutil, signal, socket, subprocess, tempfile, threading, time
 
 try:
     from websockets.asyncio.server import serve
@@ -3219,8 +3219,13 @@ async def process_request(connection, request):
     from websockets.http11 import Response
     from websockets.datastructures import Headers
 
+    import urllib.parse as _urlparse
+
     public_paths = {"/sw.js", "/api/vapid-public-key"}
-    request_path = (request.path or "/").split("?", 1)[0]
+    raw_path = request.path or "/"
+    request_path, has_qs, qs = raw_path.partition("?")
+    query_params = _urlparse.parse_qs(qs) if has_qs else {}
+    has_event_push = "d" in query_params
 
     # Read the upgrade header before anything is exempted from the token. A WebSocket handshake is
     # not a file fetch, whatever path it names: with the exemption checked first, a socket opened
@@ -3228,29 +3233,35 @@ async def process_request(connection, request):
     # into every pane. The path a socket names is otherwise unused.
     upgrade = None
     origin = None
+    forwarded_proto = None
     for key, value in request.headers.raw_items():
-        if key.lower() == "upgrade":
+        low = key.lower()
+        if low == "upgrade":
             upgrade = value.lower()
-        if key.lower() == "origin":
+        elif low == "origin":
             origin = value
+        elif low == "x-forwarded-proto":
+            forwarded_proto = value.split(",", 1)[0].strip().lower()
     is_handshake = upgrade == "websocket"
 
     # Token auth (if configured). Static assets under web/ are exempt because a browser fetches
     # the stylesheet, the scripts and the fonts before anything has authenticated, and the
     # service worker reads its notification icon with no session at all. index.html is NOT one of
     # them -- see web_asset -- so the app itself stays behind the token exactly as before.
-    exempt = not is_handshake and (request_path in public_paths or web_asset(request_path) is not None)
+    # An event push (`?d=...`) is never exempt, even when sent to a static path.
+    exempt = (
+        not is_handshake
+        and not has_event_push
+        and (request_path in public_paths or web_asset(request_path) is not None)
+    )
     if AUTH_TOKEN and not exempt:
         token = None
         for key, value in request.headers.raw_items():
             if key.lower() == "authorization":
                 token = value.replace("Bearer ", "")
         # Also check query param ?token=
-        if not token and "token=" in (request.path or ""):
-            import urllib.parse
-            _, qs = request.path.split("?", 1) if "?" in request.path else (request.path, "")
-            params = urllib.parse.parse_qs(qs)
-            token = params.get("token", [None])[0]
+        if not token and "token" in query_params:
+            token = query_params["token"][0]
         # And the cookie the index response plants below. A PWA's manifest start_url is a bare
         # "/", so launching from the home screen arrives with no query token and 401s before a
         # line of JS runs -- localStorage cannot help, the document fetch precedes it.
@@ -3262,7 +3273,7 @@ async def process_request(connection, request):
                     name, _, val = part.strip().partition("=")
                     if name == "herdr_token":
                         token = val
-        if token != AUTH_TOKEN:
+        if not isinstance(token, str) or not hmac.compare_digest(token, AUTH_TOKEN):
             headers = Headers([("Content-Type", "text/plain")])
             return Response(401, "Unauthorized", headers, b"Invalid token\n")
 
@@ -3288,23 +3299,19 @@ async def process_request(connection, request):
     # The README shows POST to :8375 without naming a path, so `/` is common.
     # Every static route below `return`s, so if reached first the event is
     # dropped while caller still gets 200. Add new static routes BELOW, never above.
-    import urllib.parse as _urlparse
-    if "?" in (request.path or ""):
-        _, qs = (request.path or "").split("?", 1)
-        params = _urlparse.parse_qs(qs)
-        if "d" in params:
-            try:
-                event = json.loads(params["d"][0])  # parse_qs already decodes
-                # Checked before the queue, not after: a refused event must not cost a dequeue,
-                # and the sender gets the same 200 either way (see below) so a prober learns
-                # nothing from the difference.
-                if event_ids_are_safe(event):
-                    event_queue.put_nowait(event)
-                    log.debug("push: received event type=%s", event.get("type", "unknown"))
-            except Exception as e:
-                log.warning("push: unparseable event payload (%d bytes): %s", len(params["d"][0]), e)
-            headers = Headers([("Access-Control-Allow-Origin", "*")])
-            return Response(200, "OK", headers, b"ok\n")
+    if has_event_push:
+        try:
+            event = json.loads(query_params["d"][0])  # parse_qs already decodes
+            # Checked before the queue, not after: a refused event must not cost a dequeue,
+            # and the sender gets the same 200 either way (see below) so a prober learns
+            # nothing from the difference.
+            if event_ids_are_safe(event):
+                event_queue.put_nowait(event)
+                log.debug("push: received event type=%s", event.get("type", "unknown"))
+        except Exception as e:
+            log.warning("push: unparseable event payload (%d bytes): %s", len(query_params["d"][0]), e)
+        headers = Headers([("Access-Control-Allow-Origin", "*")])
+        return Response(200, "OK", headers, b"ok\n")
 
     # Serve web app for GET / or GET /index.html
     path = (request.path or "/").split("?")[0]
@@ -3329,9 +3336,10 @@ async def process_request(connection, request):
             if AUTH_TOKEN:
                 # Getting here means this request already authenticated, so plant the token for
                 # the tokenless loads that follow -- the PWA launch, and any bare bookmark.
+                cookie_secure = "; Secure" if forwarded_proto == "https" else ""
                 fields.append(("Set-Cookie",
                                f"herdr_token={AUTH_TOKEN}; Path=/; Max-Age=31536000;"
-                               " HttpOnly; SameSite=Lax"))
+                               f" HttpOnly; SameSite=Lax{cookie_secure}"))
             return Response(200, "OK", Headers(fields), body)
 
     # Serve service worker

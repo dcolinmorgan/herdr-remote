@@ -43,10 +43,12 @@ For monitoring agents across machines or from your phone:
 
 ```bash
 herdr plugin install dcolinmorgan/herdr-push
+export HERDR_RELAY_TOKEN="$(openssl rand -hex 32)"
+export HERDR_TUNNEL_MODE=temp
 cd herdr-remote/relay && ./start.sh
 ```
 
-Open [herdr-demo.pages.dev](https://herdr-demo.pages.dev) on your phone, paste the tunnel URL.
+`./start.sh` binds to `127.0.0.1:8375` with no public tunnel by default (and reads `~/.config/herdr-remote/config.env` plus `secrets.env` if installed). Set `HERDR_RELAY_TOKEN` before enabling `HERDR_TUNNEL_MODE=temp` or binding beyond loopback, then open the printed tunnel URL (or paste it with the token into [herdr-demo.pages.dev](https://herdr-demo.pages.dev)).
 
 For a fixed address on your own domain, with a login page in front of the relay, see [REMOTE_ACCESS.md](REMOTE_ACCESS.md).
 

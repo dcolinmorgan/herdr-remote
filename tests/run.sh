@@ -109,9 +109,11 @@ else
   PASS=$((PASS+1)); echo "  skip: playwright not available"
 fi
 
-echo "10. web app no hardcoded secrets"
-! grep -rq "c4a2385e" "$DIR/web" && ! grep -rq "graffold" "$DIR/web"
-assert_eq "$?" "0" "no secrets in web app"
+echo "10. no hardcoded secrets"
+! grep -rq "c4a2385e" "$DIR/web" && \
+! grep -rq "graffold" "$DIR/web" && \
+! grep -rEq --exclude-dir=.git --exclude-dir=tests --exclude-dir=docs '([0-9]{8,}:AA[A-Za-z0-9_-]{30,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY)' "$DIR"
+assert_eq "$?" "0" "no secrets in repository"
 
 # --- macOS app ---
 echo ""
