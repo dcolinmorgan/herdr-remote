@@ -186,6 +186,19 @@ public sealed partial class HerdrPoller : IDisposable
     /// their host: unlike the relay, nothing here keeps a pane-to-host side table, so the
     /// id has to carry the host or two machines' panes could collide under one id.
     /// </summary>
+    internal static string? PaneHarness(JsonElement pane)
+    {
+        var agent = AgentData.Str(pane, "agent");
+        if (!string.IsNullOrEmpty(agent)) return agent;
+        if (pane.TryGetProperty("agent_session", out var session) &&
+            session.ValueKind == JsonValueKind.Object)
+        {
+            var sessionAgent = AgentData.Str(session, "agent");
+            if (!string.IsNullOrEmpty(sessionAgent)) return sessionAgent;
+        }
+        return null;
+    }
+
     internal static List<AgentData> ParsePanes(string json, string host)
     {
         var agents = new List<AgentData>();
@@ -205,7 +218,7 @@ public sealed partial class HerdrPoller : IDisposable
             var remote = !string.Equals(host, "local", StringComparison.OrdinalIgnoreCase);
             foreach (var pane in panes.EnumerateArray())
             {
-                var name = AgentData.Str(pane, "agent");
+                var name = PaneHarness(pane);
                 var paneId = AgentData.Str(pane, "pane_id");
                 if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(paneId)) continue;
 

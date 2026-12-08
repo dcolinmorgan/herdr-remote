@@ -153,6 +153,17 @@ final class RelayConnection {
         let tabId: String
     }
 
+    private func paneHarness(_ pane: [String: Any]) -> String? {
+        if let agent = pane["agent"] as? String, !agent.isEmpty {
+            return agent
+        }
+        if let session = pane["agent_session"] as? [String: Any],
+           let agent = session["agent"] as? String, !agent.isEmpty {
+            return agent
+        }
+        return nil
+    }
+
     private func parseAgents(from output: String, host: String) -> [ParsedAgent] {
         guard let data = output.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -160,8 +171,9 @@ final class RelayConnection {
               let panes = resultObj["panes"] as? [[String: Any]] else { return [] }
 
         return panes.compactMap { p in
-            guard let agent = p["agent"] as? String, !agent.isEmpty else { return nil }
-            let paneId = (host == "local" ? "" : "\(host):") + (p["pane_id"] as? String ?? "")
+            guard let agent = paneHarness(p),
+                  let rawPaneId = p["pane_id"] as? String, !rawPaneId.isEmpty else { return nil }
+            let paneId = (host == "local" ? "" : "\(host):") + rawPaneId
             let status = AgentStatus(rawValue: p["agent_status"] as? String ?? "unknown") ?? .unknown
             let cwd = p["cwd"] as? String ?? ""
             return ParsedAgent(id: paneId, name: paneTitle(p) ?? agent, status: status, project: (cwd as NSString).lastPathComponent, cwd: cwd, host: host, agentKind: agent)
